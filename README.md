@@ -2,4 +2,4 @@
 
 Cell Bio Lab · Week 5 · Fall 2026 — Maidah Javed & Angelina Huang
 
-**Live: **https://angelinahyhuang.github.io/cell-bio-lab-presentation/
+**Live**: https://angelinahyhuang.github.io/cell-bio-lab-presentation/
