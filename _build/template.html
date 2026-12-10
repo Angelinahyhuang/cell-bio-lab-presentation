@@ -1,0 +1,647 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Scoring RNAi by fluorescence in C. elegans</title>
+<style>
+/* ===========================================
+   EMBEDDED FONTS (base64, works offline)
+   Instrument Serif: headlines · Bricolage Grotesque: body · JetBrains Mono: labels
+   =========================================== */
+{{FONTS}}
+
+/* ===========================================
+   THEME: "Eyepiece"
+   Black void, circular field of view, GFP green glow.
+   L4440 control = gray, gfp RNAi = green, everywhere.
+   =========================================== */
+:root {
+    --stage-bg: #000;
+    --slide-bg: #030504;
+    --void: #030504;
+    --hair: rgba(61, 220, 132, 0.22);
+    --text: #e9efe9;
+    --muted: #94a19a;
+    --gfp: #3DDC84;
+    --gfp-hi: #7af0ad;
+    --gfp-glow: rgba(61, 220, 132, 0.5);
+    --ctrl: #9da3a6;
+
+    --serif: "Instrument Serif", "Iowan Old Style", Georgia, serif;
+    --sans: "Bricolage Grotesque", "Avenir Next", "Segoe UI", sans-serif;
+    --mono: "JetBrains Mono", "SF Mono", Menlo, Consolas, monospace;
+
+    --pad: 120px;
+    --ease: cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+* { margin: 0; padding: 0; box-sizing: border-box; }
+
+/* ===========================================
+   FIXED 16:9 STAGE (viewport-base.css, in full)
+   =========================================== */
+html, body { width: 100%; height: 100%; margin: 0; overflow: hidden; background: var(--stage-bg, #000); }
+.deck-viewport { position: fixed; inset: 0; overflow: hidden; background: var(--stage-bg, #000); }
+.deck-stage {
+    position: absolute; left: 0; top: 0; width: 1920px; height: 1080px;
+    overflow: hidden; transform-origin: 0 0; background: var(--slide-bg, #fff);
+}
+.slide {
+    position: absolute; inset: 0; width: 1920px; height: 1080px; overflow: hidden;
+    display: block; visibility: hidden; opacity: 0; pointer-events: none;
+    background: var(--slide-bg, #fff);
+}
+.slide.active, .slide.visible { visibility: visible; opacity: 1; pointer-events: auto; z-index: 1; }
+img, video, canvas, svg { max-width: 100%; max-height: 100%; }
+.deck-controls { position: fixed; left: 50%; bottom: 22px; transform: translateX(-50%); z-index: 1000; }
+@media print {
+    html, body { width: 1920px; height: auto; overflow: visible; background: #fff; }
+    .deck-viewport { position: static; overflow: visible; background: #fff; }
+    .deck-stage { position: static; width: auto; height: auto; transform: none !important; background: none; }
+    .slide {
+        position: relative; display: block !important; visibility: visible !important;
+        opacity: 1 !important; pointer-events: auto !important; width: 1920px; height: 1080px;
+        break-after: page; page-break-after: always;
+    }
+    .slide:last-child { break-after: auto; page-break-after: auto; }
+    .deck-controls { display: none !important; }
+}
+@media (prefers-reduced-motion: reduce) {
+    *, *::before, *::after { animation-duration: 0.01ms !important; animation-delay: 0s !important; transition-duration: 0.2s !important; }
+}
+
+/* ===========================================
+   BASE: type, slide atmosphere, shared parts
+   =========================================== */
+body { font-family: var(--sans); color: var(--text); -webkit-font-smoothing: antialiased; }
+.slide {
+    color: var(--text);
+    background:
+        radial-gradient(1100px 800px at 85% 60%, rgba(61,220,132,0.06), transparent 65%),
+        var(--void);
+    transition: opacity .45s ease, visibility .45s;
+}
+.slide::after {   /* faint vignette, like looking down an eyepiece */
+    content: ""; position: absolute; inset: 0; pointer-events: none;
+    background: radial-gradient(ellipse at 50% 50%, transparent 60%, rgba(0,0,0,0.55) 100%);
+}
+i { font-style: italic; }
+.green { color: var(--gfp); }
+.gray { color: var(--ctrl); }
+
+/* Kicker: glowing dot + mono label, top-left of every content slide */
+.kicker {
+    position: absolute; left: var(--pad); top: 70px; display: flex; gap: 22px; align-items: center;
+    font: 400 28px/1 var(--mono); letter-spacing: .1em; text-transform: uppercase; color: var(--gfp);
+}
+.kicker::before {
+    content: ""; width: 14px; height: 14px; border-radius: 50%; background: var(--gfp); box-shadow: 0 0 14px var(--gfp);
+}
+/* Slide title: serif, declarative sentence */
+.title {
+    position: absolute; left: var(--pad); top: 126px; width: 1680px;
+    font: 400 76px/1.04 var(--serif); letter-spacing: -0.005em;
+}
+.mono { font-family: var(--mono); letter-spacing: .06em; text-transform: uppercase; }
+
+/* Field-of-view circle: the deck's signature device */
+.fov {
+    position: absolute; border-radius: 50%; overflow: hidden; background: #000;
+    box-shadow: 0 0 80px rgba(61,220,132,0.18), inset 0 0 60px rgba(0,0,0,0.9);
+}
+.fov img { width: 100%; height: 100%; object-fit: cover; transform: scale(1.12); display: block; }
+.fov .ph { width: 100%; height: 100%; }
+.ring { position: absolute; pointer-events: none; overflow: visible; max-width: none; max-height: none; }
+.tag {
+    position: absolute; font: 400 26px/1 var(--mono); letter-spacing: .1em; text-transform: uppercase;
+    padding: 8px 14px; border-radius: 6px; background: rgba(3,5,4,0.82); white-space: nowrap;
+}
+
+/* Missing image placeholder (generated at build time) */
+.ph {
+    display: flex; align-items: center; justify-content: center; text-align: center;
+    border: 3px dashed #44524b; color: var(--muted); background: #08100c;
+    font: 400 22px/1.3 var(--mono); padding: 18px;
+}
+
+/* ===========================================
+   ENTRY MOTION
+   .rise: fade-up with --d delay · .focus: the field "comes into focus"
+   =========================================== */
+.rise { opacity: 0; transform: translateY(26px); }
+.slide.active .rise { animation: rise .9s var(--ease) both; animation-delay: var(--d, 0s); }
+@keyframes rise { to { opacity: 1; transform: none; } }
+.focus { opacity: 0; }
+.slide.active .focus { animation: focus 1.4s var(--ease) both; animation-delay: var(--d, 0s); }
+@keyframes focus { from { opacity: 0; filter: blur(16px); transform: scale(.965); } to { opacity: 1; filter: none; transform: none; } }
+.slide.active .spin { animation: spin 2s var(--ease) both; animation-delay: var(--d, 0s); transform-origin: 50% 50%; }
+@keyframes spin { from { opacity: 0; transform: rotate(-28deg); } to { opacity: 1; transform: none; } }
+@media print { .rise, .focus { opacity: 1 !important; transform: none !important; } }
+
+/* ===========================================
+   1 · TITLE
+   =========================================== */
+.s-title .kicker { top: 120px; }
+.s-title h1 {
+    position: absolute; left: var(--pad); top: 300px; width: 900px;
+    font: 400 128px/0.98 var(--serif); letter-spacing: -0.01em;
+}
+.s-title h1 em { font-style: italic; color: var(--gfp); text-shadow: 0 0 40px var(--gfp-glow); }
+.s-title .who { position: absolute; left: var(--pad); bottom: 120px; font: 400 36px/1.4 var(--sans); color: #b9c3bd; }
+.s-title .who b { font-weight: 600; color: var(--text); }
+.s-title .fov { left: 950px; top: 110px; width: 860px; height: 860px; }
+.s-title .fov img { object-position: 50% 59%; transform: scale(1.1); filter: saturate(1.15) brightness(1.15); }
+.scalebar { position: absolute; display: flex; align-items: center; gap: 18px; font: 400 26px/1 var(--mono); letter-spacing: .08em; }
+.scalebar::before { content: ""; width: 120px; height: 6px; background: var(--text); }
+
+/* ===========================================
+   2 · HOW RNAi WORKS (6-node pathway)
+   =========================================== */
+.path { position: absolute; left: var(--pad); top: 360px; width: 1680px; height: 640px; }
+.path .wire { position: absolute; left: 0; top: 0; width: 1680px; height: 240px; overflow: visible; max-width: none; }
+.pnode { position: absolute; top: 0; width: 270px; display: flex; flex-direction: column; align-items: center; text-align: center; }
+.pnode .disc {
+    width: 220px; height: 220px; border-radius: 50%; background: radial-gradient(circle, #0d1813 0%, #050907 70%);
+    border: 2px solid var(--hair); display: grid; place-items: center; box-shadow: 0 0 50px rgba(61,220,132,0.08);
+}
+.pnode .disc svg { width: 170px; height: 170px; }
+.pnode .n { font: 400 26px/1 var(--mono); color: var(--gfp); letter-spacing: .1em; margin: 30px 0 12px; text-transform: uppercase; }
+.pnode h3 { font: 400 50px/1.02 var(--serif); }
+.pnode p { font: 400 30px/1.3 var(--sans); color: var(--muted); margin-top: 12px; max-width: 262px; }
+.pnode.end .disc { border: 3px dashed rgba(61,220,132,0.55); background: radial-gradient(circle, rgba(61,220,132,0.10), #050907 70%); }
+.pnode.end h3 { color: var(--gfp); font-style: italic; text-shadow: 0 0 30px var(--gfp-glow); }
+.pnode.end p { color: var(--text); }
+
+/* ===========================================
+   3 · HYPOTHESIS (statement slide)
+   =========================================== */
+.s-hypo .statement {
+    position: absolute; left: var(--pad); top: 210px; width: 1500px; padding-left: 56px;
+    border-left: 6px solid var(--gfp); box-shadow: -14px 0 30px -18px var(--gfp-glow);
+    font: 400 80px/1.12 var(--serif);
+}
+.s-hypo .statement .hi { color: var(--gfp); }
+.s-hypo .statement .lo { color: var(--ctrl); }
+.s-hypo .legend { position: absolute; left: calc(var(--pad) + 62px); bottom: 110px; display: flex; gap: 60px; font: 400 30px/1 var(--sans); color: var(--muted); }
+.legend span { display: flex; align-items: center; gap: 16px; }
+.legend span::before { content: ""; width: 22px; height: 22px; border-radius: 50%; }
+.legend .c::before { background: var(--ctrl); }
+.legend .r::before { background: var(--gfp); box-shadow: 0 0 12px var(--gfp); }
+
+/* ===========================================
+   4 · REPORTERS
+   =========================================== */
+.s-rep .lead { position: absolute; left: var(--pad); top: 340px; width: 600px; font: 400 34px/1.38 var(--sans); color: #c8d2cc; }
+.s-rep .lead i { color: var(--text); }
+.s-rep .worm { position: absolute; left: 790px; top: 318px; width: 1010px; height: 260px; overflow: visible; max-width: none; }
+.rcard { position: absolute; top: 630px; width: 820px; height: 270px; }
+.rcard .fov { left: 0; top: 0; width: 260px; height: 260px; background: radial-gradient(circle, #071009, #000 80%); }
+.rcard .fov svg { width: 100%; height: 100%; }
+.rcard .txt { position: absolute; left: 310px; top: 6px; width: 500px; }
+.rcard h3 { font: 400 52px/1.02 var(--serif); color: var(--gfp); }
+.rcard p { font: 400 30px/1.34 var(--sans); color: #c8d2cc; margin-top: 14px; }
+.s-rep .foot {
+    position: absolute; left: var(--pad); right: var(--pad); top: 950px; display: flex; align-items: center; gap: 26px;
+    font: 400 44px/1.1 var(--serif); font-style: italic; color: var(--text);
+}
+.s-rep .foot::before { content: ""; width: 60px; height: 3px; background: var(--gfp); box-shadow: 0 0 10px var(--gfp); flex: none; }
+.s-rep .foot b { font-weight: 400; color: var(--gfp); }
+.s-rep .foot i { font-style: normal; }
+
+/* ===========================================
+   5 · APPROACH (timeline)
+   =========================================== */
+.tl { position: absolute; left: var(--pad); top: 400px; width: 1680px; }
+.tl .line { position: absolute; left: 0; right: 0; top: 37px; height: 2px; background: linear-gradient(90deg, var(--hair), var(--gfp)); }
+.tl .steps { display: grid; grid-template-columns: repeat(5, 1fr); gap: 40px; position: relative; }
+.tstep .num {
+    width: 76px; height: 76px; border-radius: 50%; border: 2px solid var(--gfp); background: var(--void);
+    display: grid; place-items: center; font: 400 28px/1 var(--mono); color: var(--gfp); box-shadow: 0 0 24px rgba(61,220,132,0.25);
+}
+.tstep h3 { font: 400 52px/1.02 var(--serif); margin: 30px 0 14px; }
+.tstep p { font: 400 30px/1.32 var(--sans); color: var(--muted); }
+.chips { display: flex; gap: 14px; margin-top: 18px; flex-wrap: wrap; }
+.chip { font: 400 26px/1 var(--mono); padding: 10px 16px; border-radius: 999px; border: 2px solid; letter-spacing: .04em; }
+.chip.r { color: var(--gfp); border-color: var(--gfp); }
+.chip.c { color: var(--ctrl); border-color: var(--ctrl); }
+.expect {
+    position: absolute; left: var(--pad); right: var(--pad); top: 800px; height: 170px;
+    border-top: 2px solid var(--hair); display: flex; align-items: center; gap: 48px; padding-top: 18px;
+}
+.expect .k { font: 400 28px/1.25 var(--mono); color: var(--gfp); letter-spacing: .1em; text-transform: uppercase; width: 300px; }
+.expect .v { font: 400 64px/1 var(--serif); font-style: italic; flex: 1; }
+.expect .mini { display: flex; gap: 34px; align-items: center; }
+.expect .mini figure { display: flex; align-items: center; gap: 16px; font: 400 26px/1 var(--mono); letter-spacing: .06em; }
+.expect .mini svg { width: 120px; height: 120px; }
+
+/* ===========================================
+   6 · PHOTOS
+   =========================================== */
+.s-photo .grp { position: absolute; top: 234px; font: 400 30px/1 var(--mono); letter-spacing: .1em; text-transform: uppercase; }
+.s-photo .big { width: 500px; height: 500px; top: 316px; }
+.s-photo .inset { width: 210px; height: 210px; top: 620px; border: 5px solid var(--void); box-shadow: 0 0 0 2px #2b3530; }
+.s-photo .inset img { transform: scale(1.06); }
+.s-photo .count { position: absolute; top: 420px; width: 260px; text-align: center; }
+.s-photo .count b { display: block; font: 400 220px/0.9 var(--serif); }
+.s-photo .count span { font: 400 30px/1.2 var(--sans); color: var(--muted); }
+.s-photo .divider { position: absolute; left: 959px; top: 400px; width: 2px; height: 320px; background: linear-gradient(transparent, var(--hair), transparent); }
+.thumbs { position: absolute; left: 0; right: 0; top: 888px; display: flex; justify-content: center; align-items: center; gap: 34px; }
+.th { display: flex; align-items: center; gap: 16px; }
+.th .fov { position: relative; width: 116px; height: 116px; box-shadow: none; border: 2px solid #26322c; }
+.th .fov.on.c { border: 3px solid var(--ctrl); }
+.th .fov.on.r { border: 3px solid var(--gfp); }
+.th .fov .ph { font-size: 12px; padding: 4px; border: none; }
+.th b { font: 400 64px/1 var(--serif); width: 66px; }
+.thumbs .sep { width: 2px; height: 90px; background: var(--hair); margin: 0 16px; }
+
+/* ===========================================
+   7 · QUANTIFICATION
+   =========================================== */
+.s-quant .chart { position: absolute; left: var(--pad); top: 300px; width: 920px; height: 660px; }
+.s-quant .chart .mono { font-size: 28px; color: var(--muted); }
+.s-quant .chart svg { width: 920px; height: 610px; overflow: visible; margin-top: 14px; max-width: none; max-height: none; }
+.s-quant .chart text { font-family: var(--sans); }
+.hero { position: absolute; left: 1140px; top: 270px; width: 660px; }
+.hero .pct { font: 400 210px/0.9 var(--serif); color: var(--gfp); text-shadow: 0 0 50px var(--gfp-glow); letter-spacing: -0.02em; }
+.hero .what { font: 400 34px/1.3 var(--sans); margin-top: 6px; }
+.hero .what .mono { font-size: 30px; }
+.rows { margin-top: 26px; border-top: 1px solid #1d2823; }
+.rows .row { display: grid; grid-template-columns: 1fr auto; column-gap: 24px; padding: 14px 0; border-bottom: 1px solid #1d2823; color: var(--muted); font: 400 30px/1.3 var(--sans); }
+.rows .row .vals { grid-column: 1; font-family: var(--mono); font-size: 26px; letter-spacing: .02em; color: #77837d; }
+.rows .row .chg { grid-row: 1 / span 2; grid-column: 2; align-self: center; font: 400 52px/1 var(--serif); color: #b4beb8; }
+.s-quant ul { list-style: none; position: absolute; left: 1140px; top: 790px; width: 660px; display: flex; flex-direction: column; gap: 16px; }
+.s-quant li { font: 400 30px/1.3 var(--sans); padding-left: 34px; position: relative; color: #d4ddd8; }
+.s-quant li::before { content: ""; position: absolute; left: 0; top: 13px; width: 14px; height: 14px; border-radius: 50%; background: var(--gfp); box-shadow: 0 0 10px var(--gfp); }
+
+/* ===========================================
+   8 · CONCLUSIONS
+   =========================================== */
+.concl { position: absolute; left: var(--pad); top: 320px; width: 1680px; display: grid; grid-template-columns: 1fr 1fr; gap: 90px; }
+.concl h3 { font: 400 30px/1 var(--mono); letter-spacing: .1em; text-transform: uppercase; padding-bottom: 22px; border-bottom: 2px solid; margin-bottom: 14px; }
+.concl .g h3 { color: var(--gfp); border-color: var(--gfp); }
+.concl .n h3 { color: var(--ctrl); border-color: var(--ctrl); }
+.concl ol { list-style: none; counter-reset: k; }
+.concl li { counter-increment: k; display: grid; grid-template-columns: 66px 1fr; padding: 22px 0; border-bottom: 1px solid #18221d; font: 400 36px/1.3 var(--sans); }
+.concl li::before { content: "0" counter(k); font: 400 26px/1.7 var(--mono); }
+.concl .g li::before { color: var(--gfp); }
+.concl .n li::before { color: var(--ctrl); }
+.concl .n li { color: #c3ccc7; }
+
+/* ===========================================
+   DECK CHROME (outside the stage)
+   =========================================== */
+.deck-controls {
+    left: auto; right: 18px; bottom: 14px; transform: none;
+    font: 400 14px/1 var(--mono); color: #8a968f; background: rgba(0,0,0,0.6);
+    padding: 7px 11px; border-radius: 6px; letter-spacing: .08em; user-select: none;
+}
+</style>
+</head>
+<body>
+<div class="deck-viewport">
+<div class="deck-stage" id="stage">
+
+<!-- ========================== 1 · TITLE ========================== -->
+<section class="slide s-title">
+    <div class="kicker rise">Cell Bio Lab · Week 5 · Fall 2026</div>
+    <h1 class="rise" style="--d:.15s">Scoring RNAi by <em>fluorescence</em> in <i>C.&nbsp;elegans</i></h1>
+    <p class="who rise" style="--d:.35s"><b>Maidah</b> &amp; <b>Angelina Huang</b></p>
+    <div class="fov focus" data-ring="1" style="--d:.1s">{{IMG src="control3_gfp.jpg" alt="GFP fluorescence in a C. elegans body-wall muscle reporter worm"}}</div>
+    <div class="scalebar rise" style="left:1320px; top:1010px; --d:.6s">200×</div>
+</section>
+
+<!-- ========================== 2 · HOW RNAi WORKS ========================== -->
+<section class="slide s-path">
+    <div class="kicker rise">Mechanism</div>
+    <h2 class="title rise" style="--d:.08s">How RNAi works</h2>
+    <div class="path">
+        <!-- arrows between discs (node pitch 276px, disc centers at 150 + 276n) -->
+        <svg class="wire rise" style="--d:.2s" viewBox="0 0 1680 240">
+            <defs><marker id="ah" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0 0 L10 5 L0 10 z" fill="#3DDC84"/></marker></defs>
+            <g stroke="#3DDC84" stroke-width="3" fill="none" marker-end="url(#ah)" opacity=".85">
+                <line x1="252" y1="110" x2="300" y2="110"/><line x1="534" y1="110" x2="582" y2="110"/>
+                <line x1="816" y1="110" x2="864" y2="110"/><line x1="1098" y1="110" x2="1146" y2="110"/>
+            </g>
+            <g stroke="#3DDC84" stroke-width="3" fill="none" stroke-dasharray="7 6" marker-end="url(#ah)">
+                <line x1="1380" y1="110" x2="1428" y2="110"/>
+            </g>
+        </svg>
+        <div class="pnode rise" style="left:0px; --d:.15s">
+            <div class="disc"><svg viewBox="-100 -100 200 200">
+                <!-- bacterium carrying dsRNA -->
+                <rect x="-78" y="-44" width="156" height="88" rx="44" fill="rgba(157,163,166,.08)" stroke="#9da3a6" stroke-width="3"/>
+                <g stroke="#3DDC84" stroke-width="4" stroke-linecap="round"><line x1="-46" y1="-10" x2="46" y2="-10"/><line x1="-46" y1="10" x2="46" y2="10"/></g>
+                <g stroke="#3DDC84" stroke-width="2.5" opacity=".7"><line x1="-36" y1="-10" x2="-36" y2="10"/><line x1="-18" y1="-10" x2="-18" y2="10"/><line x1="0" y1="-10" x2="0" y2="10"/><line x1="18" y1="-10" x2="18" y2="10"/><line x1="36" y1="-10" x2="36" y2="10"/></g>
+            </svg></div>
+            <div class="n">01</div><h3>dsRNA eaten</h3><p>bacteria make <i>gfp</i> dsRNA</p>
+        </div>
+        <div class="pnode rise" style="left:282px; --d:.25s">
+            <div class="disc"><svg viewBox="-100 -100 200 200">
+                <!-- membrane with SID-1 channel; dsRNA passes through -->
+                <rect x="-12" y="-80" width="24" height="56" rx="6" fill="#26312c"/><rect x="-12" y="24" width="24" height="56" rx="6" fill="#26312c"/>
+                <rect x="-16" y="-22" width="32" height="44" rx="10" fill="none" stroke="#3DDC84" stroke-width="3"/>
+                <g stroke="#3DDC84" stroke-width="4" stroke-linecap="round"><line x1="-74" y1="-6" x2="-30" y2="-6"/><line x1="-74" y1="6" x2="-30" y2="6"/></g>
+                <path d="M26 0 H70" stroke="#e9efe9" stroke-width="4" stroke-linecap="round"/><path d="M58 -12 L72 0 L58 12" fill="none" stroke="#e9efe9" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
+            </svg></div>
+            <div class="n">02</div><h3>Spreads</h3><p>SID-1 carries it into muscle</p>
+        </div>
+        <div class="pnode rise" style="left:564px; --d:.35s">
+            <div class="disc"><svg viewBox="-100 -100 200 200">
+                <!-- Dicer: long dsRNA chopped into short siRNAs -->
+                <g stroke="#3DDC84" stroke-width="4" stroke-linecap="round"><line x1="-70" y1="-46" x2="70" y2="-46"/><line x1="-70" y1="-30" x2="70" y2="-30"/></g>
+                <g stroke="#e9efe9" stroke-width="2" stroke-dasharray="4 5" opacity=".6"><line x1="-24" y1="-60" x2="-24" y2="-16"/><line x1="24" y1="-60" x2="24" y2="-16"/></g>
+                <g stroke="#3DDC84" stroke-width="4" stroke-linecap="round">
+                    <line x1="-72" y1="30" x2="-34" y2="30"/><line x1="-72" y1="44" x2="-34" y2="44"/>
+                    <line x1="-19" y1="30" x2="19" y2="30"/><line x1="-19" y1="44" x2="19" y2="44"/>
+                    <line x1="34" y1="30" x2="72" y2="30"/><line x1="34" y1="44" x2="72" y2="44"/>
+                </g>
+            </svg></div>
+            <div class="n">03</div><h3>Dicer</h3><p>cuts it into ~22-nt siRNAs</p>
+        </div>
+        <div class="pnode rise" style="left:846px; --d:.45s">
+            <div class="disc"><svg viewBox="-100 -100 200 200">
+                <!-- RISC holding the guide strand, pairing to mRNA -->
+                <ellipse cx="0" cy="-18" rx="54" ry="36" fill="rgba(61,220,132,.12)" stroke="#3DDC84" stroke-width="3"/>
+                <line x1="-30" y1="8" x2="30" y2="8" stroke="#3DDC84" stroke-width="4" stroke-linecap="round"/>
+                <g stroke="#3DDC84" stroke-width="2" opacity=".7"><line x1="-24" y1="10" x2="-24" y2="26"/><line x1="-8" y1="10" x2="-8" y2="26"/><line x1="8" y1="10" x2="8" y2="26"/><line x1="24" y1="10" x2="24" y2="26"/></g>
+                <line x1="-80" y1="30" x2="80" y2="30" stroke="#9da3a6" stroke-width="4" stroke-linecap="round"/>
+            </svg></div>
+            <div class="n">04</div><h3>RISC</h3><p>siRNA guides RISC to matching mRNA</p>
+        </div>
+        <div class="pnode rise" style="left:1128px; --d:.55s">
+            <div class="disc"><svg viewBox="-100 -100 200 200">
+                <!-- mRNA cut into pieces -->
+                <path d="M-80 0 H-16 l6 -8 l4 10 l4 -6" fill="none" stroke="#9da3a6" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
+                <path d="M80 0 H22 l-6 8 l-4 -10 l-4 6" fill="none" stroke="#9da3a6" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
+                <g stroke="#3DDC84" stroke-width="3" stroke-linecap="round"><line x1="4" y1="-34" x2="4" y2="-20"/><line x1="-14" y1="-28" x2="-8" y2="-18"/><line x1="22" y1="-28" x2="16" y2="-18"/></g>
+                <g stroke="#9da3a6" stroke-width="4" stroke-linecap="round" opacity=".5"><line x1="-44" y1="34" x2="-26" y2="34"/><line x1="-6" y1="40" x2="10" y2="40"/><line x1="30" y1="32" x2="46" y2="32"/></g>
+            </svg></div>
+            <div class="n">05</div><h3>mRNA cut</h3><p>matching <i>gfp</i> mRNA is destroyed</p>
+        </div>
+        <div class="pnode end rise" style="left:1410px; --d:.7s">
+            <div class="disc"><svg viewBox="-100 -100 200 200">
+                <!-- dimmed field: only faint GFP left -->
+                <g fill="#3DDC84"><circle cx="-40" cy="-20" r="7" opacity=".18"/><circle cx="-6" cy="-34" r="7" opacity=".14"/><circle cx="30" cy="-12" r="7" opacity=".2"/>
+                <circle cx="-24" cy="22" r="7" opacity=".14"/><circle cx="14" cy="30" r="7" opacity=".18"/><circle cx="46" cy="22" r="7" opacity=".12"/></g>
+            </svg></div>
+            <div class="n">Result</div><h3>Less GFP</h3><p>no new GFP protein made</p>
+        </div>
+    </div>
+</section>
+
+<!-- ========================== 3 · HYPOTHESIS ========================== -->
+<section class="slide s-hypo">
+    <div class="kicker rise">Hypothesis</div>
+    <h2 class="statement rise" style="--d:.12s">Worms fed bacteria expressing <span class="hi"><i>gfp</i> dsRNA</span> will show <span class="hi">less GFP</span> in body-wall muscle nuclei and mitochondria than worms fed <span class="lo">empty-vector (L4440)</span> bacteria, while their muscles look and move normally.</h2>
+    <div class="legend rise" style="--d:.4s"><span class="r"><i>gfp</i>&nbsp;RNAi</span><span class="c">L4440 control</span></div>
+</section>
+
+<!-- ========================== 4 · REPORTERS ========================== -->
+<section class="slide s-rep">
+    <div class="kicker rise">Reporters</div>
+    <h2 class="title rise" style="--d:.08s">The <i>myo-3</i> promoter makes body-wall muscle glow in two places</h2>
+    <p class="lead rise" style="--d:.2s"><i>myo-3</i> encodes a muscle myosin. Its promoter switches GFP on only in the four body-wall muscle strips and vulval muscle.</p>
+    <!-- side-view worm schematic: dorsal + ventral muscle strips, vulval muscle mid-ventral -->
+    <svg class="worm rise" style="--d:.3s" viewBox="0 0 1010 260">
+        <path d="M24 128 C70 70 170 64 300 64 L760 68 C870 70 950 104 990 128 C950 152 870 186 760 188 L300 192 C170 192 70 186 24 128 Z" fill="#0a120e" stroke="#33453c" stroke-width="3"/>
+        <g stroke="#3DDC84" stroke-width="12" stroke-linecap="round" opacity=".38" fill="none">
+            <path d="M110 92 C200 80 280 78 420 78 L900 86"/><path d="M110 166 C200 178 280 180 420 180 L900 172"/>
+        </g>
+        <g fill="#3DDC84" style="filter:drop-shadow(0 0 5px rgba(61,220,132,.9))">
+            <circle cx="150" cy="87" r="5"/><circle cx="230" cy="82" r="5"/><circle cx="310" cy="79" r="5"/><circle cx="390" cy="78" r="5"/><circle cx="470" cy="78" r="5"/><circle cx="560" cy="79" r="5"/><circle cx="650" cy="80" r="5"/><circle cx="740" cy="82" r="5"/><circle cx="830" cy="84" r="5"/>
+            <circle cx="150" cy="171" r="5"/><circle cx="230" cy="176" r="5"/><circle cx="310" cy="179" r="5"/><circle cx="390" cy="180" r="5"/><circle cx="470" cy="180" r="5"/><circle cx="650" cy="178" r="5"/><circle cx="740" cy="176" r="5"/><circle cx="830" cy="174" r="5"/>
+        </g>
+        <path d="M545 191 L560 176 L575 191" fill="none" stroke="#3DDC84" stroke-width="5" stroke-linejoin="round"/>
+        <g font-family="JetBrains Mono, monospace" font-size="24" letter-spacing="2" fill="#94a19a">
+            <line x1="470" y1="70" x2="470" y2="32" stroke="#94a19a" stroke-width="2"/><text x="470" y="20" text-anchor="middle">BODY-WALL MUSCLE</text>
+            <line x1="560" y1="198" x2="560" y2="228" stroke="#94a19a" stroke-width="2"/><text x="560" y="256" text-anchor="middle">VULVAL MUSCLE</text>
+            <text x="24" y="256">HEAD</text>
+        </g>
+    </svg>
+    <div class="rcard rise" style="left:120px; --d:.4s">
+        <div class="fov" data-ring="1"><svg viewBox="-130 -130 260 260">
+            <!-- one sharp nucleus per spindle-shaped muscle cell -->
+            <g fill="none" stroke="rgba(61,220,132,.16)" stroke-width="2">
+                <path d="M-120 -40 Q-60 -70 0 -40 Q-60 -10 -120 -40Z"/><path d="M0 -40 Q60 -70 120 -40 Q60 -10 0 -40Z"/>
+                <path d="M-90 20 Q-30 -10 30 20 Q-30 50 -90 20Z"/><path d="M30 20 Q90 -10 150 20 Q90 50 30 20Z"/>
+                <path d="M-140 78 Q-80 50 -20 78 Q-80 106 -140 78Z"/><path d="M-20 78 Q40 50 100 78 Q40 106 -20 78Z"/>
+            </g>
+            <g fill="#7af0ad" style="filter:drop-shadow(0 0 8px #3DDC84)">
+                <circle cx="-60" cy="-40" r="9"/><circle cx="60" cy="-40" r="9"/><circle cx="-30" cy="20" r="9"/><circle cx="90" cy="20" r="9"/><circle cx="-80" cy="78" r="9"/><circle cx="40" cy="78" r="9"/>
+            </g>
+        </svg></div>
+        <div class="txt"><h3>Nuclear GFP: sharp dots.</h3><p>The NLS sends it into the nucleus, and bulky LacZ keeps it there. One dot per muscle cell.</p></div>
+    </div>
+    <div class="rcard rise" style="left:980px; --d:.5s">
+        <div class="fov" data-ring="1"><svg viewBox="-130 -130 260 260">
+            <!-- mitochondria: many short streaks along the muscle fibres -->
+            <g stroke="#3DDC84" stroke-width="6" stroke-linecap="round" opacity=".85" style="filter:drop-shadow(0 0 5px #3DDC84)">
+                <line x1="-110" y1="-70" x2="-60" y2="-66"/><line x1="-40" y1="-66" x2="20" y2="-62"/><line x1="40" y1="-62" x2="100" y2="-60"/>
+                <line x1="-120" y1="-30" x2="-70" y2="-28"/><line x1="-50" y1="-26" x2="0" y2="-24"/><line x1="20" y1="-24" x2="80" y2="-22"/><line x1="96" y1="-22" x2="130" y2="-20"/>
+                <line x1="-100" y1="10" x2="-40" y2="12"/><line x1="-20" y1="12" x2="40" y2="14"/><line x1="60" y1="14" x2="118" y2="16"/>
+                <line x1="-124" y1="50" x2="-70" y2="52"/><line x1="-50" y1="52" x2="10" y2="54"/><line x1="30" y1="54" x2="90" y2="56"/>
+                <line x1="-90" y1="90" x2="-30" y2="92"/><line x1="-10" y1="92" x2="50" y2="94"/>
+            </g>
+        </svg></div>
+        <div class="txt"><h3>Mitochondrial GFP: streaks.</h3><p>A targeting tag sends it to the mitochondria packed in muscle.</p></div>
+    </div>
+    <p class="foot rise" style="--d:.65s">Both carry the same <i>gfp</i> sequence, so <b>one dsRNA should dim both.</b></p>
+</section>
+
+<!-- ========================== 5 · APPROACH ========================== -->
+<section class="slide s-app">
+    <div class="kicker rise">Approach</div>
+    <h2 class="title rise" style="--d:.08s">Same-age worms were raised on <i>gfp</i> dsRNA or empty-vector bacteria</h2>
+    <div class="tl">
+        <div class="line rise" style="--d:.15s"></div>
+        <div class="steps">
+            <div class="tstep rise" style="--d:.2s"><div class="num">01</div><h3>Bleach prep</h3><p>eggs survive, so all L1s are the same age</p></div>
+            <div class="tstep rise" style="--d:.3s"><div class="num">02</div><h3>Feed 6 days</h3><p><i>gfp</i> dsRNA or empty L4440 plates, 15&nbsp;°C</p>
+                <div class="chips"><span class="chip r"><i>gfp</i></span><span class="chip c">L4440</span></div></div>
+            <div class="tstep rise" style="--d:.4s"><div class="num">03</div><h3>Mount</h3><p>agar pad + levamisole to paralyze</p></div>
+            <div class="tstep rise" style="--d:.5s"><div class="num">04</div><h3>Image at 200×</h3><p>phase contrast, then fluorescence (same focus)</p></div>
+            <div class="tstep rise" style="--d:.6s"><div class="num">05</div><h3>Fiji</h3><p>count nuclei, measure integrated density</p></div>
+        </div>
+    </div>
+    <div class="expect rise" style="--d:.8s">
+        <div class="k">Expected if RNAi worked</div>
+        <div class="v">fewer, dimmer GFP nuclei</div>
+        <div class="mini">
+            <figure><svg viewBox="-60 -60 120 120"><circle r="56" fill="#000" stroke="#9da3a6" stroke-width="3"/>
+                <g fill="#7af0ad" style="filter:drop-shadow(0 0 4px #3DDC84)"><circle cx="-30" cy="-18" r="6"/><circle cx="-6" cy="-30" r="6"/><circle cx="20" cy="-16" r="6"/><circle cx="36" cy="8" r="6"/><circle cx="-36" cy="12" r="6"/><circle cx="-10" cy="4" r="6"/><circle cx="12" cy="22" r="6"/><circle cx="-18" cy="34" r="6"/></g></svg><span class="gray">L4440</span></figure>
+            <figure><svg viewBox="-60 -60 120 120"><circle r="56" fill="#000" stroke="#3DDC84" stroke-width="3"/>
+                <g fill="#3DDC84"><circle cx="-24" cy="-14" r="6" opacity=".45"/><circle cx="18" cy="10" r="6" opacity=".35"/><circle cx="-8" cy="28" r="6" opacity=".4"/></g></svg><span class="green"><i>gfp</i></span></figure>
+        </div>
+    </div>
+</section>
+
+<!-- ========================== 6 · PHOTOS ========================== -->
+<section class="slide s-photo">
+    <div class="kicker rise">Results · Images</div>
+    <h2 class="title rise" style="--d:.08s"><i>gfp</i>-RNAi worms kept far fewer glowing muscle nuclei</h2>
+
+    <div class="grp gray rise" style="left:160px; --d:.15s">Control (L4440)</div>
+    <div class="fov big focus" data-ring="#9da3a6" style="left:160px; --d:.2s">{{IMG src="control1_gfp.jpg" style="object-position:50% 61%" alt="Control worm 1, GFP"}}<span class="tag green" style="left:50%; bottom:26px; transform:translateX(-50%)">GFP</span></div>
+    <div class="fov inset focus" style="left:60px; --d:.35s">{{IMG src="control1_phase.jpg" style="object-position:50% 57%" alt="Control worm 1, phase contrast"}}<span class="tag" style="left:50%; bottom:16px; transform:translateX(-50%); font-size:22px; padding:6px 10px">Phase</span></div>
+    <div class="count rise" style="left:690px; --d:.45s"><b class="gray">26</b><span>visible nuclei</span></div>
+
+    <div class="divider"></div>
+
+    <div class="count rise" style="left:970px; --d:.55s"><b class="green" style="text-shadow:0 0 40px rgba(61,220,132,.45)">8</b><span>visible nuclei</span></div>
+    <div class="grp green rise" style="left:1260px; --d:.15s"><i style="text-transform:none">gfp</i> RNAi</div>
+    <div class="fov big focus" data-ring="#3DDC84" style="left:1260px; --d:.25s">{{IMG src="rnai2_gfp.jpg" style="object-position:50% 59%" alt="RNAi worm 2, GFP"}}<span class="tag green" style="left:50%; bottom:26px; transform:translateX(-50%)">GFP</span></div>
+    <div class="fov inset focus" style="left:1650px; --d:.4s">{{IMG src="rnai2_phase.jpg" style="object-position:50% 56%" alt="RNAi worm 2, phase contrast"}}<span class="tag" style="left:50%; bottom:16px; transform:translateX(-50%); font-size:22px; padding:6px 10px">Phase</span></div>
+
+    <div class="thumbs rise" style="--d:.7s">
+        <div class="th"><div class="fov on c">{{IMG src="control1_gfp.jpg" style="object-position:50% 61%" alt="Control 1"}}</div><b class="gray">26</b></div>
+        <div class="th"><div class="fov">{{IMG src="control2_gfp.jpg" style="object-position:50% 61%" alt="Control 2"}}</div><b class="gray">15</b></div>
+        <div class="th"><div class="fov">{{IMG src="control3_gfp.jpg" style="object-position:50% 59%" alt="Control 3"}}</div><b class="gray">34</b></div>
+        <div class="sep"></div>
+        <div class="th"><div class="fov">{{IMG src="rnai1_gfp.jpg" style="object-position:50% 60%" alt="RNAi 1"}}</div><b class="green">11</b></div>
+        <div class="th"><div class="fov on r">{{IMG src="rnai2_gfp.jpg" style="object-position:50% 59%" alt="RNAi 2"}}</div><b class="green">8</b></div>
+        <div class="th"><div class="fov">{{IMG src="rnai3_gfp.jpg" style="object-position:50% 57%" alt="RNAi 3"}}</div><b class="green">5</b></div>
+    </div>
+</section>
+
+<!-- ========================== 7 · QUANTIFICATION ========================== -->
+<section class="slide s-quant">
+    <div class="kicker rise">Results · Fiji</div>
+    <h2 class="title rise" style="--d:.08s">Fewer nuclei glowed, but the ones left were as bright as control</h2>
+    <div class="chart rise" style="--d:.2s">
+        <div class="mono">Visible GFP nuclei per worm</div>
+        {{CHART}}
+    </div>
+    <div class="hero rise" style="--d:.35s">
+        <div class="pct">−68%</div>
+        <div class="what">visible GFP nuclei &nbsp;<span class="mono gray">25.0</span> <span class="mono" style="color:var(--muted)">→</span> <span class="mono green">8.0</span></div>
+        <div class="rows">
+            <div class="row"><span>IntDen per nucleus</span><span class="chg">−1%</span><span class="vals">12,613 → 12,466</span></div>
+            <div class="row"><span>Whole-worm IntDen (incl. mito-GFP)</span><span class="chg">+8%</span><span class="vals">5.18×10<sup>6</sup> → 5.61×10<sup>6</sup></span></div>
+        </div>
+    </div>
+    <ul class="rise" style="--d:.5s">
+        <li>Every RNAi worm had fewer GFP nuclei than every control worm</li>
+        <li>Glowing nuclei were equally bright in both groups, so some muscle cells were silenced while others were untouched</li>
+    </ul>
+</section>
+
+<!-- ========================== 8 · CONCLUSIONS ========================== -->
+<section class="slide s-concl">
+    <div class="kicker rise">Conclusions</div>
+    <h2 class="title rise" style="--d:.08s">Feeding RNAi gave a partial, patchy knockdown of GFP</h2>
+    <div class="concl">
+        <div class="g rise" style="--d:.2s">
+            <h3>What we conclude</h3>
+            <ol>
+                <li><span>Feeding <i>gfp</i> dsRNA cut GFP-positive muscle nuclei by ~68%</span></li>
+                <li><span>Knockdown was mosaic: some cells silenced, others fully bright</span></li>
+                <li><span>Hypothesis supported for nuclear GFP only; whole-worm (mito) GFP did not drop</span></li>
+                <li><span>Silencing was weaker than injected dsRNA in Fire et&nbsp;al. 1998</span></li>
+            </ol>
+        </div>
+        <div class="n rise" style="--d:.35s">
+            <h3>Other explanations</h3>
+            <ol>
+                <li><span>GFP made before feeding began may persist (stable protein)</span></li>
+                <li><span>Some muscle cells may take up less dsRNA</span></li>
+                <li><span>Only 3 worms per group; phone zoom varied between images</span></li>
+                <li><span>Whole-worm IntDen includes gut autofluorescence and isn't size-normalized</span></li>
+            </ol>
+        </div>
+    </div>
+</section>
+
+</div>
+</div>
+<div class="deck-controls" id="counter">1 / 8</div>
+
+<script>
+/* ===========================================
+   RETICLE RINGS
+   Any .fov[data-ring] gets a graduated eyepiece ring drawn around it.
+   data-ring="1" = GFP green; any color value tints the ring (gray = control).
+   =========================================== */
+(function () {
+    const NS = 'http://www.w3.org/2000/svg';
+    document.querySelectorAll('.fov[data-ring]').forEach((fov) => {
+        const color = fov.dataset.ring === '1' ? '#3DDC84' : fov.dataset.ring;
+        const cs = getComputedStyle(fov);
+        const d = parseFloat(cs.width);
+        const pad = Math.max(22, d * 0.06);
+        const R = d / 2 + pad * 0.5;
+        const size = d + pad * 2;
+        const svg = document.createElementNS(NS, 'svg');
+        svg.setAttribute('class', 'ring spin');
+        svg.setAttribute('viewBox', `${-size / 2} ${-size / 2} ${size} ${size}`);
+        svg.style.width = size + 'px'; svg.style.height = size + 'px';
+        svg.style.left = (parseFloat(cs.left) - pad) + 'px'; svg.style.top = (parseFloat(cs.top) - pad) + 'px';
+        svg.style.setProperty('--d', cs.getPropertyValue('--d') || '0s');
+        const add = (tag, attrs) => { const el = document.createElementNS(NS, tag); for (const k in attrs) el.setAttribute(k, attrs[k]); svg.appendChild(el); };
+        add('circle', { r: R, fill: 'none', stroke: color, 'stroke-opacity': .45, 'stroke-width': 2 });
+        for (let a = 0; a < 360; a += 5) {
+            const big = a % 30 === 0, t = a * Math.PI / 180, r2 = R - (big ? pad * 0.5 : pad * 0.25);
+            add('line', { x1: Math.cos(t) * R, y1: Math.sin(t) * R, x2: Math.cos(t) * r2, y2: Math.sin(t) * r2,
+                          stroke: color, 'stroke-opacity': big ? .8 : .5, 'stroke-width': 2 });
+        }
+        [[0, -1], [1, 0], [0, 1], [-1, 0]].forEach(([x, y]) =>
+            add('line', { x1: x * (R + 2), y1: y * (R + 2), x2: x * (R + pad * 0.95), y2: y * (R + pad * 0.95), stroke: color, 'stroke-width': 3 }));
+        fov.parentNode.insertBefore(svg, fov.nextSibling);
+    });
+})();
+
+/* ===========================================
+   DECK CONTROLLER
+   Fit 1920×1080 stage to window · arrows/space/PageUp-Down · F = fullscreen
+   URL hash (#3) opens a given slide.
+   =========================================== */
+(function () {
+    const stage = document.getElementById('stage');
+    const slides = Array.from(stage.querySelectorAll('.slide'));
+    const counter = document.getElementById('counter');
+    let cur = 0;
+    function fit() {
+        const s = Math.min(window.innerWidth / 1920, window.innerHeight / 1080);
+        const x = (window.innerWidth - 1920 * s) / 2, y = (window.innerHeight - 1080 * s) / 2;
+        stage.style.transform = `translate(${x}px, ${y}px) scale(${s})`;
+    }
+    function go(n) {
+        n = Math.max(0, Math.min(slides.length - 1, n));
+        slides.forEach((el, i) => el.classList.toggle('active', i === n));
+        cur = n;
+        counter.textContent = `${n + 1} / ${slides.length}`;
+        history.replaceState(null, '', '#' + (n + 1));
+    }
+    function toggleFullscreen() {
+        if (!document.fullscreenElement) document.documentElement.requestFullscreen?.();
+        else document.exitFullscreen?.();
+    }
+    document.addEventListener('keydown', (e) => {
+        if (e.metaKey || e.ctrlKey || e.altKey) return;
+        switch (e.key) {
+            case 'ArrowRight': case 'ArrowDown': case 'PageDown': case ' ': case 'Enter':
+                e.preventDefault(); go(cur + 1); break;
+            case 'ArrowLeft': case 'ArrowUp': case 'PageUp': case 'Backspace':
+                e.preventDefault(); go(cur - 1); break;
+            case 'Home': go(0); break;
+            case 'End': go(slides.length - 1); break;
+            case 'f': case 'F': toggleFullscreen(); break;
+        }
+    });
+    let tx = null;
+    document.addEventListener('touchstart', (e) => { tx = e.touches[0].clientX; }, { passive: true });
+    document.addEventListener('touchend', (e) => {
+        if (tx === null) return;
+        const dx = e.changedTouches[0].clientX - tx;
+        if (Math.abs(dx) > 50) go(cur + (dx < 0 ? 1 : -1));
+        tx = null;
+    });
+    window.addEventListener('resize', fit);
+    window.addEventListener('hashchange', () => { const h = parseInt(location.hash.slice(1), 10); if (Number.isFinite(h) && h - 1 !== cur) go(h - 1); });
+    fit();
+    const h = parseInt(location.hash.slice(1), 10);
+    go(Number.isFinite(h) ? h - 1 : 0);
+})();
+</script>
+</body>
+</html>

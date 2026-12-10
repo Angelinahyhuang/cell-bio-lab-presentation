@@ -1,0 +1,6 @@
+Bricolage Grotesque|normal|400|BricolageGrotesque-normal-400.woff2
+Bricolage Grotesque|normal|600|BricolageGrotesque-normal-600.woff2
+Instrument Serif|italic|400|InstrumentSerif-italic-400.woff2
+Instrument Serif|normal|400|InstrumentSerif-normal-400.woff2
+JetBrains Mono|normal|400|JetBrainsMono-normal-400.woff2
+JetBrains Mono|normal|600|JetBrainsMono-normal-600.woff2
